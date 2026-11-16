@@ -1,7 +1,7 @@
 'use strict'
 
 const { describe, test } = require('node:test')
-const { deepStrictEqual, equal, strictEqual } = require('node:assert')
+const { deepStrictEqual, equal, ok, strictEqual } = require('node:assert')
 const { parseCacheControlHeader, parseVaryHeader, isEtagUsable } = require('../../lib/util/cache')
 
 describe('parseCacheControlHeader', () => {
@@ -469,6 +469,34 @@ describe('parseCacheControlHeader', () => {
       'only-if-cached': true
     })
   })
+
+  test('parses long internal whitespace runs in linear time', () => {
+    // A regex-based OWS trim backtracks quadratically on this input, taking
+    // several seconds for a 128 KiB value.
+    const ws = ' \t'.repeat(64 * 1024)
+
+    const start = performance.now()
+    deepStrictEqual(parseCacheControlHeader('a' + ws + 'b'), {})
+    deepStrictEqual(parseCacheControlHeader('max-age' + ws + '=' + ws + '1'), {})
+    deepStrictEqual(parseCacheControlHeader('no-cache="a' + ws + 'b"'), { 'no-cache': true })
+    deepStrictEqual(parseCacheControlHeader(ws + 'public' + ws), { public: true })
+    const elapsed = performance.now() - start
+
+    ok(elapsed < 1000, `parsing took ${elapsed}ms`)
+  })
+
+  test('accumulates repeated qualified directives in linear time', () => {
+    const count = 32 * 1024
+    const header = 'no-cache=a,'.repeat(count) + 'private="b, c"'
+
+    const start = performance.now()
+    const directives = parseCacheControlHeader(header)
+    const elapsed = performance.now() - start
+
+    strictEqual(directives['no-cache'].length, count)
+    deepStrictEqual(directives.private, ['b', 'c'])
+    ok(elapsed < 1000, `parsing took ${elapsed}ms`)
+  })
 })
 
 describe('parseVaryHeader', () => {
@@ -558,6 +586,17 @@ describe('parseVaryHeader', () => {
     const headers = { accept: 'text/html' }
     const result = parseVaryHeader('*', headers)
     deepStrictEqual(result, headers)
+  })
+
+  test('parses long internal whitespace runs in linear time', () => {
+    const ws = ' \t'.repeat(64 * 1024)
+
+    const start = performance.now()
+    strictEqual(parseVaryHeader('a' + ws + 'b', {}), undefined)
+    deepStrictEqual(parseVaryHeader(ws + 'Accept' + ws, {}), { accept: null })
+    const elapsed = performance.now() - start
+
+    ok(elapsed < 1000, `parsing took ${elapsed}ms`)
   })
 })
 
