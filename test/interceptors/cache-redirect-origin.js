@@ -360,12 +360,15 @@ test('cache does not store a cross-origin redirect response when a copying inter
   })
 })
 
-for (const redirectType of ['same-origin', 'cross-origin']) {
+// `cross-origin-double-slash` redirects to `http://target//trusted/resource`:
+// the request goes to the target origin with the path `//trusted/resource`,
+// which must not be recorded as a hop to the trusted origin.
+for (const redirectType of ['same-origin', 'cross-origin', 'cross-origin-double-slash']) {
   test(`a ${redirectType} 304 after a redirect cannot validate the original cached response`, async () => {
     const targetValidators = []
     let targetOrigin
 
-    const target = redirectType === 'cross-origin'
+    const target = redirectType !== 'same-origin'
       ? createServer((req, res) => {
         const validator = req.headers['if-none-match']
         targetValidators.push(validator)
@@ -397,7 +400,11 @@ for (const redirectType of ['same-origin', 'cross-origin']) {
       if (req.url === '/resource') {
         res.writeHead(302, {
           'cache-control': 'private, no-store',
-          location: redirectType === 'cross-origin' ? `${targetOrigin}/validate` : '/validate'
+          location: redirectType === 'same-origin'
+            ? '/validate'
+            : redirectType === 'cross-origin'
+              ? `${targetOrigin}/validate`
+              : `${targetOrigin}//127.0.0.1:${trusted.address().port}/resource`
         })
         res.end()
         return
