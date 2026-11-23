@@ -1,7 +1,7 @@
 'use strict'
 
 const { test } = require('node:test')
-const { equal, deepStrictEqual } = require('node:assert')
+const { equal, deepStrictEqual, notEqual } = require('node:assert')
 const MemoryCacheStore = require('../../lib/cache/memory-cache-store')
 const { cacheStoreTests } = require('./cache-store-test-utils.js')
 
@@ -299,4 +299,96 @@ test('an expired entry is replaced rather than duplicated', async () => {
   }
 
   equal(store.size, 100)
+})
+
+// Regression: a response body delivered as many tiny chunks (e.g. one-byte
+// HTTP/1.1 chunks) must not retain one `Buffer` object per chunk. The per-chunk
+// object overhead would otherwise exhaust the heap while the byte counting against
+// `maxEntrySize` / `maxSize` is still satisfied.
+test('coalesces tiny chunks to bound the retained chunk count', async () => {
+  const store = new MemoryCacheStore()
+  const now = Date.now()
+
+  const writeStream = store.createWriteStream(
+    { origin: 'test', path: '/coalesce', method: 'GET' },
+    {
+      statusCode: 200,
+      statusMessage: 'OK',
+      headers: {},
+      cachedAt: now,
+      staleAt: now + 60000,
+      deleteAt: now + 120000
+    }
+  )
+
+  const totalChunks = 100000
+  const oneByte = Buffer.from([0x78])
+  for (let i = 0; i < totalChunks; i++) {
+    writeStream.write(oneByte)
+  }
+  writeStream.end()
+
+  const result = store.get({ origin: 'test', path: '/coalesce', method: 'GET' })
+  notEqual(result, undefined)
+  equal(Array.isArray(result.body), true)
+
+  const body = result.body
+  // The one-byte chunks must be coalesced into a bounded number of buffers.
+  equal(body.length < totalChunks / 100, true, 'chunk count should not scale with token count')
+  equal(store.size, totalChunks, 'byte accounting is unchanged by coalescing')
+
+  let totalBytes = 0
+  for (const chunk of body) {
+    totalBytes += chunk.length
+    for (const byte of chunk) {
+      equal(byte, 0x78)
+    }
+  }
+  equal(totalBytes, totalChunks, 'coalescing must preserve the payload bytes')
+})
+
+test('coalesces tiny chunks around larger chunks without corrupting the body', async () => {
+  const store = new MemoryCacheStore()
+  const now = Date.now()
+
+  const writeStream = store.createWriteStream(
+    { origin: 'test', path: '/mixed', method: 'GET' },
+    {
+      statusCode: 200,
+      statusMessage: 'OK',
+      headers: {},
+      cachedAt: now,
+      staleAt: now + 60000,
+      deleteAt: now + 120000
+    }
+  )
+
+  // Interleave a large chunk between runs of one-byte chunks, mirroring a
+  // response that mixes many small frames with a few large ones.
+  const written = []
+  const oneByte = Buffer.from([0x78])
+  const large = Buffer.alloc(100 * 1024, 0x79)
+  for (let i = 0; i < 50; i++) {
+    for (let j = 0; j < 1000; j++) {
+      written.push(oneByte)
+      writeStream.write(oneByte)
+    }
+    written.push(large)
+    writeStream.write(large)
+  }
+  writeStream.end()
+
+  const result = store.get({ origin: 'test', path: '/mixed', method: 'GET' })
+  notEqual(result, undefined)
+
+  const body = result.body
+  const chunksWritten = written.length
+  equal(body.length < chunksWritten / 100, true, 'chunk count should not scale with token count')
+
+  // Content must be preserved exactly across coalescing boundaries.
+  const expected = Buffer.concat(written)
+  const actual = Buffer.concat(body)
+  equal(actual.length, expected.length)
+  deepStrictEqual(actual, expected)
+  equal(store.size, expected.length, 'byte accounting is unchanged by coalescing')
 })

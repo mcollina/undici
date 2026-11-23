@@ -54,6 +54,91 @@ describe('Cache Interceptor', () => {
     }
   })
 
+  // Regression for GHSA-8GC2-Q8WW-GHWG: a cacheable response delivered as many
+  // one-byte HTTP/1.1 chunks must not retain one Buffer object per chunk (which
+  // exhausts the heap while the byte accounting still satisfies the limits).
+  test('caches a one-byte chunked response without per-chunk heap amplification', async () => {
+    const oneByteChunks = 30000
+    let requestsToOrigin = 0
+    const server = createServer({ joinDuplicateHeaders: true }, (req, res) => {
+      requestsToOrigin++
+      res.setHeader('cache-control', 'public, max-age=600')
+      if (req.url.startsWith('/chunked')) {
+        // Each `write` becomes a separate one-byte HTTP/1.1 chunk.
+        for (let i = 0; i < oneByteChunks; i++) {
+          res.write(Buffer.from([0x78]))
+        }
+        res.end()
+      } else {
+        // Equal-byte Content-Length control.
+        res.setHeader('content-length', String(oneByteChunks))
+        res.end(Buffer.alloc(oneByteChunks, 0x78))
+      }
+    }).listen(0)
+
+    const store = new MemoryCacheStore()
+    const client = new Client(`http://localhost:${server.address().port}`)
+      .compose(interceptors.cache({ type: 'shared', store }))
+
+    after(async () => {
+      server.close()
+      await client.close()
+    })
+
+    await once(server, 'listening')
+
+    const request = { origin: 'localhost', method: 'GET' }
+
+    // Chunked arm: miss then hit.
+    for (let i = 0; i < 2; i++) {
+      const res = await client.request({ ...request, path: '/chunked' })
+      let bytes = 0
+      for await (const chunk of res.body) bytes += chunk.byteLength
+      equal(bytes, oneByteChunks)
+    }
+    equal(requestsToOrigin, 1, 'chunked response should be served from cache on the second request')
+
+    // Equal-byte Content-Length control still works and is cacheable.
+    for (let i = 0; i < 2; i++) {
+      const res = await client.request({ ...request, path: '/control' })
+      let bytes = 0
+      for await (const chunk of res.body) bytes += chunk.byteLength
+      equal(bytes, oneByteChunks)
+    }
+    equal(requestsToOrigin, 2, 'control response should be served from cache on the second request')
+
+    // The store must not retain one Buffer per incoming chunk.
+    const storeKeyOrigin = `http://localhost:${server.address().port}`
+    const cached = store.get({ origin: storeKeyOrigin, method: 'GET', path: '/chunked' })
+    notEqual(cached, undefined)
+    equal(
+      cached.body.length < oneByteChunks / 100,
+      true,
+      'retained chunk count must be bounded (coalesced), not scale with incoming chunks'
+    )
+
+    // Concurrent case whose aggregate stays below maxSize (100 MiB default).
+    const concurrency = 8
+    const concurrentStore = new MemoryCacheStore()
+    const concurrentClient = new Client(`http://localhost:${server.address().port}`)
+      .compose(interceptors.cache({ type: 'shared', store: concurrentStore }))
+    after(async () => {
+      await concurrentClient.close()
+    })
+
+    const results = await Promise.all(
+      Array.from({ length: concurrency }, (_, i) => concurrentClient.request({ ...request, path: `/chunked/${i}` }).then(async (res) => {
+        let bytes = 0
+        for await (const chunk of res.body) bytes += chunk.byteLength
+        return bytes
+      }))
+    )
+    equal(results.length, concurrency)
+    for (const bytes of results) {
+      equal(bytes, oneByteChunks)
+    }
+  })
+
   // https://github.com/nodejs/undici/issues/5818
   test('successful cached response is not aborted', async () => {
     const server = createServer({ joinDuplicateHeaders: true }, (_, res) => {
