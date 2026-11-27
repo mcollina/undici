@@ -1196,3 +1196,60 @@ test('replays Buffer and array request bodies intact on retry', async t => {
     assert.deepStrictEqual(received, [payload, payload])
   }
 })
+
+// GHSA-4232-7JH5-4QQF - a request whose headers are given as an array of pairs
+// crashes the retry interceptor when resuming because buildResumeHeaders read
+// every array as a flat key/value list and called toLowerCase() on a tuple.
+test('Should keep request headers given as an array of pairs when resuming', async (t) => {
+  const body = 'abcdefghij'
+  const requests = []
+  const server = createServer({ joinDuplicateHeaders: true }, (req, res) => {
+    requests.push(req.rawHeaders)
+    if (requests.length === 1) {
+      if (req.headers.range) {
+        res.writeHead(206, { 'content-range': `bytes 0-9/${body.length}`, 'content-length': body.length, etag: '"v1"' })
+      } else {
+        res.writeHead(200, { 'content-length': body.length, etag: '"v1"' })
+      }
+      res.write(body.slice(0, 4))
+      setTimeout(() => res.destroy(), 10)
+    } else {
+      res.writeHead(206, { 'content-range': `bytes 4-9/${body.length}`, 'content-length': 6, etag: '"v1"' })
+      res.end(body.slice(4))
+    }
+  })
+  server.listen(0)
+  await once(server, 'listening')
+
+  // The dns interceptor flattens tuple-array headers for the first request, so
+  // the retry handler holds the raw array of pairs. Without the fix, resuming
+  // threw an uncaught TypeError and the process exited.
+  const client = new Client(`http://localhost:${server.address().port}`)
+    .compose(dns(), retry({ minTimeout: 1, timeoutFactor: 1 }))
+  t.after(async () => {
+    await client.close()
+    server.close()
+  })
+
+  const response = await client.request({
+    method: 'GET',
+    path: '/',
+    headers: [['authorization', 'Bearer T'], ['x-foo', 'bar']]
+  })
+  assert.strictEqual(await response.body.text(), body)
+  assert.strictEqual(requests.length, 2)
+
+  const resumed = []
+  for (let i = 0; i < requests[1].length; i += 2) {
+    const key = requests[1][i].toLowerCase()
+    if (key !== 'host' && key !== 'connection') {
+      resumed.push([key, requests[1][i + 1]])
+    }
+  }
+  assert.deepStrictEqual(resumed.sort(), [
+    ['authorization', 'Bearer T'],
+    ['if-match', '"v1"'],
+    ['range', 'bytes=4-9'],
+    ['x-foo', 'bar']
+  ].sort())
+})
