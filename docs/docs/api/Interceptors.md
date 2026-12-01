@@ -437,8 +437,12 @@ const agent = new Agent().compose(
 
 ## Composing multiple interceptors
 
-Interceptors are applied in the order they appear in the `compose()` call.
-The first interceptor in the array wraps the outermost layer.
+Each interceptor passed to `compose()` wraps the dispatcher built from the
+interceptors before it. The last interceptor in the array is therefore the
+outermost layer: it is the first to see a request and the last to see its
+response. The first interceptor is the innermost one, closest to the
+underlying dispatcher. See [`Dispatcher.compose()`](./Dispatcher.md) for the
+order-sensitive built-in interceptors.
 
 ```js
 import { Agent, interceptors } from 'undici'
@@ -452,10 +456,12 @@ const agent = new Agent().compose([
 ])
 ```
 
-In the example above the request flow is:
+In the example above a request passes through the interceptors from last to
+first:
 
-1. **dns** — resolves and caches the target IP
-2. **retry** — retries the dispatch on transient failures
-3. **redirect** — follows any 3xx redirects
-4. **decompress** — decompresses the response body
-5. **responseError** — converts 4xx/5xx into thrown errors
+1. **responseError** — converts 4xx/5xx into thrown errors
+2. **decompress** — decompresses the response body
+3. **redirect** — follows any 3xx redirects, sending each hop through the
+   interceptors below it
+4. **retry** — retries the dispatch of each hop on transient failures
+5. **dns** — resolves and caches the IP of each hop's origin
