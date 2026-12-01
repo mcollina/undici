@@ -3,7 +3,8 @@ const assert = require('node:assert')
 const { createServer } = require('node:http')
 const { once } = require('node:events')
 const { request, Agent, Pool, ProxyAgent } = require('..')
-const { kClients } = require('../lib/core/symbols')
+const { kClients, kConnected, kHasConnectedClient } = require('../lib/core/symbols')
+const { kClients: kPoolClients } = require('../lib/dispatcher/pool-base')
 
 // https://github.com/nodejs/undici/issues/4424
 describe('Agent should close inactive clients', () => {
@@ -198,5 +199,29 @@ describe('Agent teardown of factory dispatchers without an internal url', () => 
     wrapper.emit('disconnect', 'http://target.example', [wrapper], new Error('closed'))
 
     assert.equal(innerAgent[kClients].size, 0, 'expected the unused wrapper to be removed')
+  })
+})
+
+// https://github.com/nodejs/undici/issues/6279
+describe('Pool answers whether a client is connected', () => {
+  test('stops at the first connected client instead of counting all of them', () => {
+    const pool = new Pool('http://localhost')
+    const reads = []
+
+    for (let i = 0; i < 100; i++) {
+      pool[kPoolClients].push({
+        get [kConnected] () {
+          reads.push(i)
+          return i === 0
+        }
+      })
+    }
+
+    assert.equal(pool[kConnected], 1)
+    assert.equal(reads.length, 100)
+
+    reads.length = 0
+    assert.equal(pool[kHasConnectedClient], true)
+    assert.deepEqual(reads, [0])
   })
 })
