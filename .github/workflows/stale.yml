@@ -1,0 +1,70 @@
+name: Stale
+
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stale:
+    name: Manage stale issues and pull requests
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Mark stale issues and pull requests
+        uses: actions/stale@eb5cf3af3ac0a1aa4c9c45633dd1ae542a27a899 # v10.3.0
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+          # Warn and then close issues/PRs that have been inactive for a month.
+          # days-before-close is measured from the day the "stale" warning is
+          # posted, so the warning always precedes the automatic close.
+          days-before-stale: 30
+          days-before-close: 7
+
+          # Un-stale an issue/PR automatically when there is new activity.
+          remove-stale-when-updated: true
+
+          # Use a single "stale" label for both issues and pull requests.
+          stale-issue-label: stale
+          stale-pr-label: stale
+
+          # Do not close work that is already in progress or is being handled.
+          exempt-issue-labels: >
+            Status: in-progress,
+            Status: blocked,
+            Status: help-wanted,
+            dependencies
+          exempt-pr-labels: >
+            Status: in-progress,
+            Status: blocked,
+            dependencies
+
+          stale-issue-message: >
+            This issue has been automatically marked as stale because it has
+            not had recent activity. It will be closed in the next 7 days if
+            there is no further activity. If this issue is still relevant,
+            please leave a comment to keep it open.
+
+            Thank you for your contributions to Node.js.
+          stale-pr-message: >
+            This pull request has been automatically marked as stale because it
+            has not had recent activity. It will be closed in the next 7 days
+            if there is no further activity. If this pull request is still in
+            progress, please leave a comment to keep it open.
+
+            Thank you for your contributions to Node.js.
+
+          close-issue-message: >
+            This issue has been closed automatically because it has been stale
+            for a while. If you think it should be reopened, please open a new
+            issue with updated information.
+          close-pr-message: >
+            This pull request has been closed automatically because it has been
+            stale for a while. If you would like to continue working on it,
+            please reopen it.
