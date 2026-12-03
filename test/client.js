@@ -1919,15 +1919,14 @@ test('TypedArray and DataView body', async (t) => {
 })
 
 test('async iterator empty chunk continues', async (t) => {
-  t = tspl(t, { plan: 5 })
+  t = tspl(t, { plan: 3 })
   const serverChunks = ['hello', 'world']
   const server = createServer({ joinDuplicateHeaders: true }, (req, res) => {
     let str = ''
-    let i = 0
+    // Node.js may deliver several request body chunks in one 'data' event,
+    // so only the whole body is checked.
     req.on('data', (chunk) => {
-      const content = chunk.toString()
-      t.strictEqual(serverChunks[i++], content)
-      str += content
+      str += chunk
     }).on('end', () => {
       t.strictEqual(str, serverChunks.join(''))
       res.end()

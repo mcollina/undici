@@ -125,7 +125,7 @@ test('request dump', async (t) => {
 })
 
 test('request dump with abort signal', async (t) => {
-  t = tspl(t, { plan: 10 })
+  t = tspl(t, { plan: 4 })
   const server = createServer({ joinDuplicateHeaders: true }, (req, res) => {
     res.write('hello')
   })
@@ -147,15 +147,10 @@ test('request dump with abort signal', async (t) => {
       body.dump({ signal: ac.signal }).catch((err) => {
         t.strictEqual(err.name, 'AbortError')
         t.strictEqual(err.message, 'This operation was aborted')
-        const stackLines = err.stack.split('\n').map((l) => l.trim())
-
-        t.ok(stackLines[0].startsWith('AbortError: This operation was aborted'))
-        t.ok(stackLines[1].startsWith('at new DOMException'))
-        t.ok(stackLines[2].startsWith('at AbortController.abort'))
-        t.ok(/client-request.js/.test(stackLines[3]))
-        t.ok(stackLines[4].startsWith('at RequestHandler.runInAsyncScope'))
-        t.ok(stackLines[5].startsWith('at RequestHandler.onResponseStart'))
-        t.ok(stackLines[6].startsWith('at Request.onResponseStart'))
+        // Node.js 26.14.0 no longer captures a stack for the default abort
+        // reason, so check that the reason itself is rejected rather than
+        // its stack. The stack of a custom reason is checked below.
+        t.strictEqual(err, ac.signal.reason)
       })
       ac.abort()
     })
